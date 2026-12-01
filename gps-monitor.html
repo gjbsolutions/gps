@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPS monitor</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#f3f5f2;--card:#fff;--fg:#17211c;--mut:#667068;--line:#d9dfd9;--acc:#0b7a5a;--good:#1f9d55;--ok:#9ab31f;--fair:#e0a100;--bad:#d64545}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1512;--card:#17201b;--fg:#e4ece6;--mut:#8b998f;--line:#2a3830;--acc:#3ddc97;--good:#3ddc97;--ok:#b4d33a;--fair:#f0b429;--bad:#ff6b6b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0 auto 0 0;font-weight:650;letter-spacing:.2px}
+button,select{font:inherit;min-height:40px;padding:8px 14px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer}
+button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+@media (prefers-color-scheme:dark){button.p{color:#06140d}}
+button:disabled{opacity:.5;cursor:default}
+#conn{color:var(--mut)}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px;padding:14px;max-width:1300px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0}
+h2{font-size:13px;margin:0 0 8px;color:var(--mut);font-weight:600}
+#badge{display:inline-block;padding:3px 10px;border-radius:99px;font-weight:650;color:#fff;background:var(--bad)}
+#badge.ok{background:var(--good)}#badge.w{background:var(--fair)}
+@media (prefers-color-scheme:dark){#badge{color:#10170f}}
+.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 14px}
+.kv div span{display:block;color:var(--mut);font-size:12px}
+.kv div b{font-variant-numeric:tabular-nums;font-weight:600}
+#map{height:300px;border-radius:6px;border:1px solid var(--line)}
+canvas{width:100%;max-width:320px;display:block;margin:auto}
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:4px 8px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600;font-size:12px}
+tr.u td:first-child{box-shadow:inset 3px 0 var(--acc)}
+.bar{display:inline-block;height:8px;border-radius:4px;vertical-align:middle;margin-right:6px}
+.bt{display:inline-block;width:90px;background:var(--line);border-radius:4px;height:8px;vertical-align:middle;margin-right:6px}
+.bt .bar{margin:0;display:block}
+pre{margin:0;max-height:170px;overflow:auto;font-size:11px;color:var(--mut);white-space:pre-wrap;word-break:break-all}
+.note{color:var(--mut);font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>GPS monitor</h1>
+  <span id="conn">Not connected</span>
+  <label>Baud <select id="baud"><option>9600</option><option selected>115200</option><option>57600</option><option>38400</option><option>4800</option></select></label>
+  <button class="p" id="bc">Connect ESP32</button>
+  <button id="bd" disabled>Disconnect</button>
+</header>
+<main>
+  <div class="col">
+    <div class="card"><h2>Fix status</h2>
+      <p style="margin:0 0 10px"><span id="badge">No data</span></p>
+      <div class="kv" id="pos"></div>
+    </div>
+    <div class="card"><h2>Map</h2><div id="map"></div><div class="note">Circle = rough accuracy estimate (HDOP × 5 m). Line = last 500 fixes.</div></div>
+    <div class="card"><h2>Sky view</h2><canvas id="sky" width="320" height="320"></canvas><div class="note">Centre is straight up. Dot colour = SNR. Look for empty areas (for example where the balcony is).</div></div>
+  </div>
+  <div class="col">
+    <div class="card"><h2>Satellites</h2><div class="tw"><table id="st"><thead><tr><th>Sys</th><th>PRN</th><th>Elev</th><th>Azim</th><th>SNR (dB-Hz)</th><th>Avg</th><th>Max</th></tr></thead><tbody></tbody></table></div>
+      <div class="note">Highlighted rows are used in the position fix. Avg and Max are measured since you connected.</div></div>
+    <div class="card"><h2>Lock statistics</h2><div class="kv" id="stats"></div></div>
+    <div class="card"><h2>Raw NMEA</h2><pre id="raw">Waiting for data…</pre></div>
+  </div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const SYS={GP:'GPS',GL:'GLONASS',GA:'Galileo',GB:'BeiDou',BD:'BeiDou',GQ:'QZSS',GN:'Mixed'};
+const Q=['No fix','GPS','DGPS','PPS','RTK fixed','RTK float','Estimated'];
+let S,port,reader,closed,dirty=false,rawLines=[];
+
+function reset(){S={sats:{},tmp:{},inview:{},used:{},gga:null,gsa:null,rmc:null,pos:null,sentences:0,bad:0,epochs:0,fixEpochs:0,losses:0,
+ t0:Date.now(),ttff:null,streak:null,lastFix:false,hSum:0,hN:0,hMin:99,hist:{},track:[]};}
+reset();
+
+function coord(v,h){if(!v)return null;const x=parseFloat(v);const d=Math.floor(x/100)+(x%100)/60;return(h==='S'||h==='W')?-d:d}
+const num=v=>(v===''||v===undefined)?null:parseFloat(v);
+
+function feed(line){
+  line=line.trim();
+  if(line[0]!=='$')return;
+  rawLines.push(line);if(rawLines.length>40)rawLines.shift();
+  const star=line.indexOf('*');
+  const body=line.slice(1,star<0?undefined:star);
+  if(star>0){let c=0;for(const ch of body)c^=ch.charCodeAt(0);if(c!==parseInt(line.slice(star+1,star+3),16)){S.bad++;dirty=true;return}}
+  S.sentences++;
+  const f=body.split(','),tk=f[0].slice(0,2),ty=f[0].slice(2);
+  if(ty==='GGA'){
+    const q=+f[6]||0,fix=q>0;
+    S.gga={q,n:+f[7]||0,hdop:num(f[8]),alt:num(f[9]),time:f[1]};
+    S.epochs++;
+    if(fix){
+      S.fixEpochs++;
+      if(S.ttff===null)S.ttff=(Date.now()-S.t0)/1000;
+      if(!S.lastFix)S.streak=Date.now();
+      const lat=coord(f[2],f[3]),lon=coord(f[4],f[5]);
+      if(lat!==null&&lon!==null){S.pos={lat,lon};S.track.push([lat,lon]);if(S.track.length>500)S.track.shift()}
+      if(S.gga.hdop){S.hSum+=S.gga.hdop;S.hN++;S.hMin=Math.min(S.hMin,S.gga.hdop)}
+    }else if(S.lastFix)S.losses++;
+    S.lastFix=fix;
+  }else if(ty==='RMC'){
+    S.rmc={ok:f[2]==='A',time:f[1],date:f[9],kn:num(f[7]),course:num(f[8])};
+  }else if(ty==='GSA'){
+    S.gsa={mode:+f[2]||1,p:num(f[15]),h:num(f[16]),v:num(f[17])};
+    S.used[f[18]||tk]=f.slice(3,15).filter(Boolean).map(Number);
+  }else if(ty==='GSV'){
+    const total=+f[1],n=+f[2];
+    if(n===1)S.tmp[tk]=[];
+    S.inview[tk]=+f[3]||0;
+    for(let i=4;i<f.length;i+=4){
+      if(!f[i])break;
+      (S.tmp[tk]=S.tmp[tk]||[]).push({prn:+f[i],el:num(f[i+1]),az:num(f[i+2]),snr:num(f[i+3])});
+    }
+    if(n===total){
+      S.sats[tk]=S.tmp[tk]||[];
+      for(const s of S.sats[tk])if(s.snr!==null){const k=tk+s.prn,h=S.hist[k]||(S.hist[k]={n:0,sum:0,max:0});h.n++;h.sum+=s.snr;h.max=Math.max(h.max,s.snr)}
+    }
+  }
+  dirty=true;
+}
+
+const snrCol=s=>s>=40?'var(--good)':s>=30?'var(--ok)':s>=25?'var(--fair)':'var(--bad)';
+const fmt=(v,d=1,u='')=>v===null||v===undefined||isNaN(v)?'–':v.toFixed(d)+u;
+const dur=s=>{s=Math.round(s);const m=Math.floor(s/60);return m?m+'m '+String(s%60).padStart(2,'0')+'s':s+'s'};
+const kv=(a)=>a.map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('');
+
+function allSats(){
+  const usedSet=new Set(Object.values(S.used).flat());
+  const out=[];
+  for(const tk in S.sats)for(const s of S.sats[tk])out.push({...s,tk,used:usedSet.has(s.prn)&&s.snr!==null});
+  out.sort((a,b)=>(b.snr??-1)-(a.snr??-1)||a.prn-b.prn);
+  return out;
+}
+
+function render(){
+  const g=S.gga,fix=g&&g.q>0;
+  const b=$('badge');
+  const mode=S.gsa?S.gsa.mode:1;
+  b.className=fix?(mode===3?'ok':'w'):'';
+  b.textContent=!g?'No data':fix?(mode===3?'3D fix':mode===2?'2D fix':'Fix')+' · '+(Q[g.q]||'Fix'):'Searching, no fix';
+
+  const sats=allSats(),tracked=sats.filter(s=>s.snr!==null),used=sats.filter(s=>s.used);
+  const inView=Object.values(S.inview).reduce((a,b)=>a+b,0);
+  const r=S.rmc,p=S.pos;
+  const t=g&&g.time?g.time.slice(0,2)+':'+g.time.slice(2,4)+':'+g.time.slice(4,6)+' UTC':'–';
+  $('pos').innerHTML=kv([
+    ['Latitude',fix&&p?p.lat.toFixed(6)+'°':'–'],['Longitude',fix&&p?p.lon.toFixed(6)+'°':'–'],
+    ['Altitude',fix?fmt(g.alt,1,' m'):'–'],['Speed',r&&r.kn!==null?fmt(r.kn*1.852,1,' km/h'):'–'],
+    ['Course',r&&r.course!==null?fmt(r.course,0,'°'):'–'],['Time',t],
+    ['Satellites used',g?g.n:'–'],['HDOP / PDOP / VDOP',S.gsa?[S.gsa.h,S.gsa.p,S.gsa.v].map(x=>x===null?'–':x.toFixed(2)).join(' / '):'–']]);
+
+  $('st').tBodies[0].innerHTML=sats.map(s=>{
+    const h=S.hist[s.tk+s.prn];
+    return `<tr class="${s.used?'u':''}"><td>${SYS[s.tk]||s.tk}</td><td>${s.prn}</td><td>${s.el===null?'–':s.el+'°'}</td><td>${s.az===null?'–':s.az+'°'}</td>
+    <td>${s.snr===null?'<span style="color:var(--mut)">not tracked</span>':`<span class="bt"><span class="bar" style="width:${Math.min(100,s.snr*2)}%;background:${snrCol(s.snr)}"></span></span>${s.snr}`}</td>
+    <td>${h?(h.sum/h.n).toFixed(1):'–'}</td><td>${h?h.max:'–'}</td></tr>`}).join('')||'<tr><td colspan="7" style="color:var(--mut)">No satellite data yet</td></tr>';
+
+  const avg=a=>a.length?a.reduce((x,y)=>x+y.snr,0)/a.length:null;
+  const el=(Date.now()-S.t0)/1000;
+  let scat=null;
+  if(S.track.length>10){const n=S.track.length,mla=S.track.reduce((a,x)=>a+x[0],0)/n,mlo=S.track.reduce((a,x)=>a+x[1],0)/n,k=111320*Math.cos(mla*Math.PI/180);
+    scat=Math.sqrt(S.track.reduce((a,x)=>a+((x[0]-mla)*111320)**2+((x[1]-mlo)*k)**2,0)/n)}
+  $('stats').innerHTML=kv([
+    ['Time to first fix',S.ttff===null?'waiting…':dur(S.ttff)],
+    ['Locked now for',fix&&S.streak?dur((Date.now()-S.streak)/1000):'–'],
+    ['Time with fix',S.epochs?(100*S.fixEpochs/S.epochs).toFixed(1)+' %':'–'],
+    ['Fix losses',S.losses],
+    ['Satellites in view',inView],['Tracked (have SNR)',tracked.length],['Used in fix',used.length],
+    ['Avg SNR, tracked',fmt(avg(tracked),1,' dB-Hz')],['Avg SNR, used',fmt(avg(used),1,' dB-Hz')],
+    ['Strong (≥ 35)',tracked.filter(s=>s.snr>=35).length],
+    ['HDOP avg / best',S.hN?(S.hSum/S.hN).toFixed(2)+' / '+S.hMin.toFixed(2):'–'],
+    ['Position scatter (RMS)',scat===null?'–':scat.toFixed(2)+' m'],
+    ['Epochs (GGA)',S.epochs],['Sentences OK / bad',S.sentences+' / '+S.bad],['Session',dur(el)]]);
+
+  $('raw').textContent=rawLines.slice(-25).join('\n')||'Waiting for data…';
+  $('raw').scrollTop=1e9;
+  drawSky(sats);
+  updateMap(fix);
+}
+
+function drawSky(sats){
+  const c=$('sky'),x=c.getContext('2d'),W=c.width,R=W/2-22,cs=getComputedStyle(document.documentElement);
+  const line=cs.getPropertyValue('--line'),fg=cs.getPropertyValue('--fg'),mut=cs.getPropertyValue('--mut');
+  x.clearRect(0,0,W,W);x.strokeStyle=line;x.fillStyle=mut;x.lineWidth=1;x.font='11px system-ui';x.textAlign='center';
+  for(const e of [0,30,60]){x.beginPath();x.arc(W/2,W/2,R*(90-e)/90,0,7);x.stroke()}
+  x.beginPath();x.moveTo(W/2-R,W/2);x.lineTo(W/2+R,W/2);x.moveTo(W/2,W/2-R);x.lineTo(W/2,W/2+R);x.stroke();
+  x.fillText('N',W/2,12);x.fillText('S',W/2,W-4);x.fillText('E',W-8,W/2+4);x.fillText('W',8,W/2+4);
+  for(const s of sats){
+    if(s.el===null||s.az===null)continue;
+    const r=R*(90-s.el)/90,a=s.az*Math.PI/180,px=W/2+r*Math.sin(a),py=W/2-r*Math.cos(a);
+    x.beginPath();x.arc(px,py,8,0,7);x.fillStyle=s.snr===null?line:snrCol(s.snr).replace(/var\((--[a-z]+)\)/,(m,v)=>cs.getPropertyValue(v));
+    x.fill();if(s.used){x.strokeStyle=fg;x.lineWidth=2;x.stroke();x.lineWidth=1}
+    x.fillStyle=s.snr===null?mut:'#000';x.fillText(s.prn,px,py+4);
+  }
+}
+
+let map,marker,circle,trail,first=true;
+function initMap(){
+  if(typeof L==='undefined'){$('map').innerHTML='<p style="padding:12px;color:var(--mut)">Map library could not load. Check your internet connection.</p>';return}
+  map=L.map('map').setView([37.98,23.65],5);
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles &copy; Esri'}).addTo(map);
+  marker=L.circleMarker([0,0],{radius:7,color:'#fff',weight:2,fillColor:'#0b7a5a',fillOpacity:1});
+  circle=L.circle([0,0],{radius:5,color:'#0b7a5a',weight:1,fillOpacity:.1});
+  trail=L.polyline([],{color:'#0b7a5a',weight:2,opacity:.7}).addTo(map);
+}
+function updateMap(fix){
+  if(!map||!fix||!S.pos)return;
+  const ll=[S.pos.lat,S.pos.lon];
+  if(first){marker.addTo(map);circle.addTo(map);map.setView(ll,18);first=false}
+  marker.setLatLng(ll);circle.setLatLng(ll).setRadius(Math.max(2,(S.gga.hdop||1)*5));
+  trail.setLatLngs(S.track);
+  if(!map.getBounds().contains(ll))map.panTo(ll);
+}
+
+let T=null,userStop=false;
+const HAS_USB='usb' in navigator;
+// Android Chrome exposes navigator.serial but cannot open ports with it, so force WebUSB there
+const USE_USB=HAS_USB&&(!('serial' in navigator)||/Android/i.test(navigator.userAgent));
+const HAS_SERIAL=!USE_USB&&'serial' in navigator;
+
+async function serialOpen(baud){
+  const port=await navigator.serial.requestPort();
+  await port.open({baudRate:baud});
+  const dec=new TextDecoderStream();
+  const closed=port.readable.pipeTo(dec.writable).catch(()=>{});
+  const reader=dec.readable.getReader();
+  return{
+    async run(cb){for(;;){const{value,done}=await reader.read();if(done)break;cb(value)}},
+    stop(){try{reader.cancel()}catch(e){}},
+    async close(){try{await reader.cancel()}catch(e){}try{await closed}catch(e){}try{await port.close()}catch(e){}}
+  };
+}
+
+// WebUSB driver for Android Chrome: native USB (CDC-ACM, e.g. ESP32-S2/S3/C3), CP210x and CH340
+async function usbOpen(baud){
+  const dev=await navigator.usb.requestDevice({filters:[]});
+  await dev.open();
+  if(!dev.configuration)await dev.selectConfiguration(1);
+  let data=null,comm=null;
+  for(const i of dev.configuration.interfaces){
+    const a=i.alternates[0],bulk=a.endpoints.some(e=>e.type==='bulk');
+    if(a.interfaceClass===0x02)comm=i;
+    if(bulk&&(!data||a.interfaceClass===0x0a))data=i;
+  }
+  if(!data)throw new Error('No serial data interface found on this USB device');
+  if(comm){try{await dev.claimInterface(comm.interfaceNumber)}catch(e){}}
+  await dev.claimInterface(data.interfaceNumber);
+  const alt=data.alternates[0];
+  const epIn=alt.endpoints.find(e=>e.type==='bulk'&&e.direction==='in').endpointNumber;
+  const di=data.interfaceNumber,ci=(comm||data).interfaceNumber,v=dev.vendorId;
+  const vend=(rec,req,val,idx,d)=>dev.controlTransferOut({requestType:'vendor',recipient:rec,request:req,value:val,index:idx},d);
+  if(v===0x10c4){                       // CP210x: keep DTR/RTS low so the ESP32 does not reset
+    await vend('interface',0x00,1,di);
+    await vend('interface',0x1e,0,di,new Uint32Array([baud]));
+    await vend('interface',0x03,0x0800,di);
+    await vend('interface',0x07,0x0300,di);
+  }else if(v===0x1a86&&dev.productId===0x7523||v===0x1a86&&dev.productId===0x7522){   // CH340
+    await dev.controlTransferIn({requestType:'vendor',recipient:'device',request:0x5f,value:0,index:0},2);
+    await vend('device',0xa1,0,0);
+    let f=Math.floor(1532620800/baud),d=3;
+    while(f>0xfff0&&d){f>>=3;d--}
+    f=0x10000-f;
+    await vend('device',0x9a,0x1312,(f&0xff00)|d|0x80);
+    await vend('device',0x9a,0x0f2c,f&0xff);
+    await vend('device',0x9a,0x2518,0xc3);
+    await vend('device',0xa4,0xff,0);
+  }else if(v===0x0403){
+    throw new Error('FTDI chips are not supported in WebUSB mode');
+  }else{                                 // CDC-ACM (native USB and CH9102/CH343)
+    const cls=(req,val,d)=>dev.controlTransferOut({requestType:'class',recipient:'interface',request:req,value:val,index:ci},d);
+    try{await cls(0x20,0,new Uint8Array([baud&255,(baud>>8)&255,(baud>>16)&255,(baud>>24)&255,0,0,8]))}catch(e){}
+    try{await cls(0x22,0x01)}catch(e){}
+  }
+  let stop=false;const dec=new TextDecoder();
+  return{
+    async run(cb){
+      while(!stop){
+        const r=await dev.transferIn(epIn,512);
+        if(r.status==='ok'&&r.data)cb(dec.decode(r.data,{stream:true}));
+        else if(r.status==='stall')await dev.clearHalt('in',epIn);
+      }
+    },
+    stop(){stop=true;dev.close().catch(()=>{})},
+    async close(){stop=true;try{await dev.close()}catch(e){}}
+  };
+}
+
+async function connect(){
+  if(!isSecureContext){alert('USB access needs a secure page: open this app over https:// (or localhost).');return}
+  if(!USE_USB&&!HAS_SERIAL){alert('This browser has no USB support. Use Chrome or Edge.');return}
+  const baud=+$('baud').value;
+  try{T=USE_USB?await usbOpen(baud):await serialOpen(baud)}
+  catch(e){$('conn').textContent='Could not open: '+e.message;return}
+  reset();first=true;rawLines=[];userStop=false;
+  $('conn').textContent='Connected, waiting for NMEA…';
+  $('bc').disabled=true;$('bd').disabled=false;$('baud').disabled=true;
+  let buf='',err='';
+  try{
+    await T.run(chunk=>{buf+=chunk;const p=buf.split('\n');buf=p.pop();if(buf.length>2000)buf='';p.forEach(feed)});
+  }catch(e){if(!userStop)err='Connection lost: '+e.message}
+  await T.close();
+  $('conn').textContent=err||'Disconnected';
+  $('bc').disabled=false;$('bd').disabled=true;$('baud').disabled=false;
+}
+$('bc').onclick=connect;
+$('bd').onclick=()=>{userStop=true;if(T)T.stop()};
+$('conn').textContent='Not connected ('+(USE_USB?'WebUSB':HAS_SERIAL?'Web Serial':'no USB support')+')';
+initMap();render();
+setInterval(()=>{if(dirty){dirty=false;render()}},500);
+</script>
+</body>
+</html>

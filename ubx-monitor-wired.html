@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UBX monitor</title>
+<style>
+:root{--bg:#f3f5f2;--card:#fff;--fg:#17211c;--mut:#667068;--line:#d9dfd9;--acc:#0b7a5a;--good:#1f9d55;--ok:#9ab31f;--fair:#e0a100;--bad:#d64545}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1512;--card:#17201b;--fg:#e4ece6;--mut:#8b998f;--line:#2a3830;--acc:#3ddc97;--good:#3ddc97;--ok:#b4d33a;--fair:#f0b429;--bad:#ff6b6b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0 auto 0 0;font-weight:650}
+#conn{color:var(--mut)}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:14px;padding:14px;max-width:1300px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0}
+h2{font-size:13px;margin:0 0 8px;color:var(--mut);font-weight:600}
+#badge{display:inline-block;padding:3px 10px;border-radius:99px;font-weight:650;color:#fff;background:var(--bad)}
+#badge.ok{background:var(--good)}#badge.w{background:var(--fair)}
+@media (prefers-color-scheme:dark){#badge{color:#10170f}}
+.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px 14px;margin-top:10px}
+.kv div span{display:block;color:var(--mut);font-size:12px}
+.kv div b{font-variant-numeric:tabular-nums;font-weight:600}
+canvas{width:100%;display:block;margin:auto}
+button,select{font:inherit;min-height:40px;padding:8px 14px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer}
+button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+@media (prefers-color-scheme:dark){button.p{color:#06140d}}
+button:disabled{opacity:.5;cursor:default}
+#sky{max-width:320px}
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:4px 8px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600;font-size:12px}
+tr.u td:first-child{box-shadow:inset 3px 0 var(--acc)}
+.bt{display:inline-block;width:90px;background:var(--line);border-radius:4px;height:8px;vertical-align:middle;margin-right:6px}
+.bar{display:block;height:8px;border-radius:4px}
+.big{display:flex;align-items:center;gap:10px}.big .bt{flex:1;width:auto;height:12px}.big .bar{height:12px}
+.note{color:var(--mut);font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<header><h1>UBX monitor</h1><span id="conn">Δεν είναι συνδεδεμένο</span>
+  <label>Baud <select id="baud"><option>9600</option><option selected>115200</option><option>57600</option><option>38400</option></select></label>
+  <button class="p" id="bc">Σύνδεση ESP32</button>
+  <button id="bd" disabled>Αποσύνδεση</button></header>
+<main>
+  <div class="col">
+    <div class="card"><h2>Κατάσταση fix</h2><span id="badge">Χωρίς δεδομένα</span><div class="kv" id="fix"></div></div>
+    <div class="card"><h2>Υγεία RF (MON-HW)</h2>
+      <div class="big"><span>AGC</span><span class="bt"><span class="bar" id="agcbar" style="width:0;background:var(--acc)"></span></span><b id="agcv">–</b></div>
+      <canvas id="agch" width="320" height="80"></canvas>
+      <div class="note">Ιστορικό AGC (τελευταία ~120 μετρήσεις, κλίμακα 0–8191). Δες πώς αλλάζει όταν η κεραία βλέπει ανοιχτό ουρανό.</div>
+      <div class="kv" id="rf"></div>
+    </div>
+    <div class="card"><h2>Ουρανός</h2><canvas id="sky" width="320" height="320"></canvas><div class="note">Χρώμα = C/N0. Γκρι = δεν ακολουθείται. Περίγραμμα = χρησιμοποιείται στη λύση.</div></div>
+  </div>
+  <div class="col">
+    <div class="card"><h2>Δορυφόροι (NAV-SVINFO)</h2><div class="tw"><table id="st"><thead><tr><th>Sys</th><th>PRN</th><th>Elev</th><th>Azim</th><th>C/N0</th><th>Κανάλι</th><th>Δεδομ.</th><th>Avg</th><th>Max</th></tr></thead><tbody></tbody></table></div>
+      <div class="note">Κανάλι = κατάσταση κλειδώματος του δέκτη. Δεδομ. = Eph (ephemeris) ή Alm (almanac). Avg/Max από την εκκίνηση του ESP32.</div></div>
+    <div class="card"><h2>Ακρίβεια και DOP</h2><div class="kv" id="acc"></div></div>
+    <div class="card"><h2>Ρολόι και ταχύτητα</h2><div class="kv" id="clk"></div></div>
+    <div class="card"><h2>Δέκτης</h2><div class="kv" id="info"></div></div>
+  </div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const snrCol=s=>s>=40?'var(--good)':s>=30?'var(--ok)':s>=25?'var(--fair)':'var(--bad)';
+const kv=a=>a.map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('');
+const f=(v,d,u)=>v==null?'–':v.toFixed(d)+(u?' '+u:'');
+const QL=['Αδρανές','Αναζήτηση','Σήμα βρέθηκε','Μη χρήσιμο','Code lock','Code+carrier','Code+carrier','Code+carrier'];
+const ANT=['INIT','Άγνωστη','OK','Βραχυκύκλωμα','Ανοιχτή'],PWR=['OFF','ON','Άγνωστη'],FIX=['Χωρίς fix','Dead reck.','2D','3D','GPS+DR','Μόνο ώρα'];
+const colv=(v,a,b)=>v<a?'var(--good)':v<b?'var(--fair)':'var(--bad)';
+const tt=ms=>ms==null?'–':Math.floor(ms/60000)+' min '+Math.floor(ms/1000%60)+' s';
+
+function render(d){
+  const so=d.sol,hw=d.hw,sv=d.sv||[],tracked=sv.filter(s=>s[4]>0).length;
+  const b=$('badge'),fx=so?so.fix:0;
+  b.className=fx>=3?'ok':fx==2?'w':'';
+  b.textContent=fx>=3?'Fix 3D':fx==2?'Fix 2D':'Χωρίς fix';
+  const p=d.pos,v=d.vel;
+  $('fix').innerHTML=kv([
+    ['Fix (NAV-SOL)',so?FIX[so.fix]||so.fix:'–'],['gpsFixOK',so?(so.ok?'Ναι':'Όχι'):'–'],
+    ['Δορυφόροι σε χρήση',so?so.nsv:'–'],['Δορυφόροι με σήμα',tracked+' / '+sv.length],
+    ['Γ. πλάτος',d.ll?p.lat.toFixed(6):'–'],['Γ. μήκος',d.ll?p.lon.toFixed(6):'–'],
+    ['Ύψος (ellipsoid)',d.ll?f(p.alt,1,'m'):'–'],['Ύψος (MSL)',d.ll?f(p.msl,1,'m'):'–'],
+    ['TTFF',d.stat&&d.stat.ttff?tt(d.stat.ttff):'–']]);
+  if(hw){
+    $('agcv').textContent=hw.agc+' / 8191 ('+(hw.agc/81.91).toFixed(0)+'%)';
+    $('agcbar').style.width=(hw.agc/81.91)+'%';
+    $('rf').innerHTML=kv([['Noise / ms',hw.noise],
+      ['CW jamming',`<span style="color:${colv(hw.jam,40,100)}">${hw.jam} / 255</span>`],
+      ['Κεραία',`<span style="color:${hw.ant==2?'var(--good)':'var(--bad)'}">${ANT[hw.ant]||hw.ant}</span>`],
+      ['Τροφοδοσία κεραίας',PWR[hw.pwr]||hw.pwr]]);
+  }
+  drawHist(H);
+  $('st').tBodies[0].innerHTML=sv.map(s=>{const[prn,sys,el,az,cno,used,q,fl,avg,max]=s;
+    const orb=(fl&8)?'Eph':(fl&32)?'Alm':'–';
+    return `<tr class="${used?'u':''}"><td>${sys}</td><td>${prn}</td><td>${el==null?'–':el+'°'}</td><td>${az==null?'–':az+'°'}</td>
+    <td>${cno?`<span class="bt"><span class="bar" style="width:${Math.min(100,cno*2)}%;background:${snrCol(cno)}"></span></span>${cno}`:'<span style="color:var(--mut)">0</span>'}</td>
+    <td>${QL[q]}</td><td>${orb}</td><td>${avg==null?'–':avg.toFixed(1)}</td><td>${max==null?'–':max}</td></tr>`}).join('')
+    ||'<tr><td colspan="9" style="color:var(--mut)">Καμία πληροφορία ακόμα</td></tr>';
+  const dp=d.dop||[];
+  $('acc').innerHTML=kv([['Οριζ. ακρίβεια (hAcc)',p?f(p.ha<4e6?p.ha:null,1,'m'):'–'],['Κατ. ακρίβεια (vAcc)',p?f(p.va<4e6?p.va:null,1,'m'):'–'],
+    ['3D ακρίβεια (pAcc)',so?f(so.pacc,1,'m'):'–'],['sAcc ταχύτητας',v?f(v.sa,2,'m/s'):'–'],['cAcc πορείας',v?f(v.ca,1,'°'):'–'],
+    ['GDOP',dp[0]??'–'],['PDOP',dp[1]??'–'],['TDOP',dp[2]??'–'],['VDOP',dp[3]??'–'],['HDOP',dp[4]??'–'],['NDOP',dp[5]??'–'],['EDOP',dp[6]??'–']]);
+  const c=d.clk;
+  $('clk').innerHTML=kv([['Clock bias',c?c[0]+' ns':'–'],['Clock drift',c?c[1]+' ns/s':'–'],
+    ['Time accuracy (tAcc)',c?(c[2]>4e9?'μη έγκυρο':c[2]+' ns'):'–'],['Freq accuracy (fAcc)',c?c[3]+' ps/s':'–'],
+    ['Ταχύτητα 3D',v?f(v.sp,2,'m/s'):'–'],['Ταχύτητα εδάφους',v?f(v.gs,2,'m/s'):'–'],['Πορεία',v?f(v.hd,1,'°'):'–'],
+    ['Vel N / E / D',v?[v.vn,v.ve,v.vd].join(' / '):'–']]);
+  $('info').innerHTML=kv([['Firmware',d.ver?d.ver[0]:'–'],['Hardware',d.ver?d.ver[1]:'–'],
+    ['Uptime δέκτη',d.stat?tt(d.stat.up):'–'],['Κύκλοι poll',d.n],['Σφάλμα',d.err||'–']]);
+  drawSky(sv);
+}
+
+function drawHist(h){
+  const c=$('agch'),x=c.getContext('2d'),W=c.width,H=c.height,cs=getComputedStyle(document.documentElement);
+  x.clearRect(0,0,W,H);x.strokeStyle=cs.getPropertyValue('--line');x.lineWidth=1;x.strokeRect(.5,.5,W-1,H-1);
+  if(h.length<2)return;
+  x.strokeStyle=cs.getPropertyValue('--acc');x.lineWidth=2;x.beginPath();
+  h.forEach((v,i)=>{const px=i*(W-1)/(h.length-1),py=H-2-(v/8191)*(H-4);i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();
+}
+
+function drawSky(sv){
+  const c=$('sky'),x=c.getContext('2d'),W=c.width,R=W/2-22,cs=getComputedStyle(document.documentElement);
+  const line=cs.getPropertyValue('--line'),fg=cs.getPropertyValue('--fg'),mut=cs.getPropertyValue('--mut');
+  x.clearRect(0,0,W,W);x.strokeStyle=line;x.fillStyle=mut;x.lineWidth=1;x.font='11px system-ui';x.textAlign='center';
+  for(const e of [0,30,60]){x.beginPath();x.arc(W/2,W/2,R*(90-e)/90,0,7);x.stroke()}
+  x.beginPath();x.moveTo(W/2-R,W/2);x.lineTo(W/2+R,W/2);x.moveTo(W/2,W/2-R);x.lineTo(W/2,W/2+R);x.stroke();
+  x.fillText('N',W/2,12);x.fillText('S',W/2,W-4);x.fillText('E',W-8,W/2+4);x.fillText('W',8,W/2+4);
+  for(const s of sv){
+    const[prn,,el,az,cno,used]=s;if(el==null)continue;
+    const r=R*(90-el)/90,a=az*Math.PI/180,px=W/2+r*Math.sin(a),py=W/2-r*Math.cos(a);
+    x.beginPath();x.arc(px,py,9,0,7);
+    x.fillStyle=cno?snrCol(cno).replace(/var\((--[a-z]+)\)/,(m,k)=>cs.getPropertyValue(k)):line;x.fill();
+    if(used){x.strokeStyle=fg;x.lineWidth=2;x.stroke();x.lineWidth=1}
+    x.fillStyle=cno?'#000':mut;x.fillText(prn,px,py+4);
+  }
+}
+
+let T=null,userStop=false;
+const HAS_USB='usb' in navigator;
+// Android Chrome exposes navigator.serial but cannot open ports with it, so force WebUSB there
+const USE_USB=HAS_USB&&(!('serial' in navigator)||/Android/i.test(navigator.userAgent));
+const HAS_SERIAL=!USE_USB&&'serial' in navigator;
+
+async function serialOpen(baud){
+  const port=await navigator.serial.requestPort();
+  await port.open({baudRate:baud});
+  const dec=new TextDecoderStream();
+  const closed=port.readable.pipeTo(dec.writable).catch(()=>{});
+  const reader=dec.readable.getReader();
+  return{
+    async run(cb){for(;;){const{value,done}=await reader.read();if(done)break;cb(value)}},
+    stop(){try{reader.cancel()}catch(e){}},
+    async close(){try{await reader.cancel()}catch(e){}try{await closed}catch(e){}try{await port.close()}catch(e){}}
+  };
+}
+
+// WebUSB driver for Android Chrome: native USB (CDC-ACM, e.g. ESP32-S2/S3/C3), CP210x and CH340
+async function usbOpen(baud){
+  const dev=await navigator.usb.requestDevice({filters:[]});
+  await dev.open();
+  if(!dev.configuration)await dev.selectConfiguration(1);
+  let data=null,comm=null;
+  for(const i of dev.configuration.interfaces){
+    const a=i.alternates[0],bulk=a.endpoints.some(e=>e.type==='bulk');
+    if(a.interfaceClass===0x02)comm=i;
+    if(bulk&&(!data||a.interfaceClass===0x0a))data=i;
+  }
+  if(!data)throw new Error('No serial data interface found on this USB device');
+  if(comm){try{await dev.claimInterface(comm.interfaceNumber)}catch(e){}}
+  await dev.claimInterface(data.interfaceNumber);
+  const alt=data.alternates[0];
+  const epIn=alt.endpoints.find(e=>e.type==='bulk'&&e.direction==='in').endpointNumber;
+  const di=data.interfaceNumber,ci=(comm||data).interfaceNumber,v=dev.vendorId;
+  const vend=(rec,req,val,idx,d)=>dev.controlTransferOut({requestType:'vendor',recipient:rec,request:req,value:val,index:idx},d);
+  if(v===0x10c4){                       // CP210x: keep DTR/RTS low so the ESP32 does not reset
+    await vend('interface',0x00,1,di);
+    await vend('interface',0x1e,0,di,new Uint32Array([baud]));
+    await vend('interface',0x03,0x0800,di);
+    await vend('interface',0x07,0x0300,di);
+  }else if(v===0x1a86&&dev.productId===0x7523||v===0x1a86&&dev.productId===0x7522){   // CH340
+    await dev.controlTransferIn({requestType:'vendor',recipient:'device',request:0x5f,value:0,index:0},2);
+    await vend('device',0xa1,0,0);
+    let f=Math.floor(1532620800/baud),d=3;
+    while(f>0xfff0&&d){f>>=3;d--}
+    f=0x10000-f;
+    await vend('device',0x9a,0x1312,(f&0xff00)|d|0x80);
+    await vend('device',0x9a,0x0f2c,f&0xff);
+    await vend('device',0x9a,0x2518,0xc3);
+    await vend('device',0xa4,0xff,0);
+  }else if(v===0x0403){
+    throw new Error('FTDI chips are not supported in WebUSB mode');
+  }else{                                 // CDC-ACM (native USB and CH9102/CH343)
+    const cls=(req,val,d)=>dev.controlTransferOut({requestType:'class',recipient:'interface',request:req,value:val,index:ci},d);
+    try{await cls(0x20,0,new Uint8Array([baud&255,(baud>>8)&255,(baud>>16)&255,(baud>>24)&255,0,0,8]))}catch(e){}
+    try{await cls(0x22,0x01)}catch(e){}
+  }
+  let stop=false;const dec=new TextDecoder();
+  return{
+    async run(cb){
+      while(!stop){
+        const r=await dev.transferIn(epIn,512);
+        if(r.status==='ok'&&r.data)cb(dec.decode(r.data,{stream:true}));
+        else if(r.status==='stall')await dev.clearHalt('in',epIn);
+      }
+    },
+    stop(){stop=true;dev.close().catch(()=>{})},
+    async close(){stop=true;try{await dev.close()}catch(e){}}
+  };
+}
+
+let H=[];
+async function connect(){
+  if(!isSecureContext){alert('Η πρόσβαση USB θέλει ασφαλή σελίδα: άνοιξέ την μέσω https:// ή localhost.');return}
+  if(!USE_USB&&!HAS_SERIAL){alert('Ο browser δεν υποστηρίζει USB. Χρησιμοποίησε Chrome ή Edge.');return}
+  const baud=+$('baud').value;
+  try{T=USE_USB?await usbOpen(baud):await serialOpen(baud)}
+  catch(e){$('conn').textContent='Αποτυχία ανοίγματος: '+e.message;return}
+  H=[];userStop=false;
+  $('conn').textContent='Συνδέθηκε, αναμονή για UBX…';
+  $('bc').disabled=true;$('bd').disabled=false;$('baud').disabled=true;
+  let buf='',err='';
+  try{
+    await T.run(chunk=>{buf+=chunk;const p=buf.split('\n');buf=p.pop();if(buf.length>8000)buf='';
+      p.forEach(l=>{l=l.trim();if(l[0]!=='{')return;let d;try{d=JSON.parse(l)}catch(e){return}
+        if(d.hw){H.push(d.hw.agc);if(H.length>120)H.shift()}
+        render(d);$('conn').textContent='Live · '+new Date().toLocaleTimeString()})});
+  }catch(e){if(!userStop)err='Η σύνδεση χάθηκε: '+e.message}
+  await T.close();
+  $('conn').textContent=err||'Αποσυνδέθηκε';
+  $('bc').disabled=false;$('bd').disabled=true;$('baud').disabled=false;
+}
+$('bc').onclick=connect;
+$('bd').onclick=()=>{userStop=true;if(T)T.stop()};
+$('conn').textContent='Δεν είναι συνδεδεμένο ('+(USE_USB?'WebUSB':HAS_SERIAL?'Web Serial':'χωρίς υποστήριξη USB')+')';
+</script>
+</body>
+</html>
